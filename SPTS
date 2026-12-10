@@ -1,0 +1,529 @@
+--[[
+    SPTS Hub
+    - Fixed Auto-Equip fists
+    - Renamed Goals to Calculator
+    - Clean layout and logic
+]]
+
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+
+local CONFIG_FILE = "SPTS_Settings.json"
+
+-- Load JDUI
+local loadOk, ui = pcall(function()
+    return loadstring(game:HttpGet("https://raw.githubusercontent.com/jdev-studio/jdui/refs/heads/main/JDUI"))() or _G.JDUI
+end)
+
+if not loadOk or type(ui) ~= "table" then
+    return
+end
+
+ui.Home.Title = "Stats"
+ui.Home.Icon = "chart"
+ui.Tabs = { ui.Home } 
+ui:Notify({ Title = "SPTS Hub", Content = "Loaded.", Type = "success" })
+
+-- Constants & Tables
+local SUFFIXES = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, Qa = 1e15, Qi = 1e18, Sx = 1e21 }
+local ORDER = { {1e21, "Sx"}, {1e18, "Qi"}, {1e15, "Qa"}, {1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"} }
+
+local STATS = {
+    { key = "FS", name = "Fist Strength",  track = "FistStrength",  infoKey = "FSTxt" },
+    { key = "BT", name = "Body Toughness", track = "BodyToughness", infoKey = "BTTxt" },
+    { key = "PP", name = "Psychic Power",  track = "PsychicPower",  infoKey = "PPTxt" },
+    { key = "MS", name = "Movement Speed", track = "MovementSpeed", infoKey = "MSTxt" },
+    { key = "JF", name = "Jump Force",     track = "JumpForce",     infoKey = "JFTxt" },
+}
+
+local SPOTS = {
+    BT = {
+        { name = "100 BT", cf = Vector3.new(365.398895, 249.731307, -444.929901) },
+        { name = "10K BT", cf = Vector3.new(358.663146, 263.717498, -492.305236) },
+        { name = "100K BT", cf = Vector3.new(1635.043701, 261.313110, 2248.664062) },
+        { name = "1M BT", cf = Vector3.new(-2302.684326, 992.562866, 1070.854492) },
+        { name = "10M BT", cf = Vector3.new(-1986.154052, 714.273803, -1875.568847) },
+        { name = "1B BT", cf = Vector3.new(-245.668823, 286.789886, 983.935607) },
+        { name = "100B BT", cf = Vector3.new(-275.110229, 281.419403, 993.659301) },
+        { name = "10T BT", cf = Vector3.new(-281.705169, 281.419891, 1010.737243) },
+    },
+    FS = {
+        { name = "100 FS", cf = Vector3.new(434.526123, 249.188858, 989.293823) },
+        { name = "100K FS", cf = Vector3.new(-2277.754394, 1943.372192, 1055.758056) },
+        { name = "1B FS", cf = Vector3.new(1175.863769, 4789.291992, -2292.242919) },
+        { name = "100B FS", cf = Vector3.new(1380.197631, 9274.368164, 1647.261108) },
+        { name = "10T FS", cf = Vector3.new(-332.766937, 15709.269531, -38.104576) },
+    },
+    PP = {
+        { name = "1M PP", cf = Vector3.new(-2531.962158, 5486.893066, -535.586181) },
+        { name = "1B PP", cf = Vector3.new(-2562.392333, 5500.954101, -445.934204) },
+        { name = "1T PP", cf = Vector3.new(-2582.489257, 5516.452148, -496.241638) },
+        { name = "1Qa PP", cf = Vector3.new(-2545.409667, 5412.463378, -495.148681) },
+        { name = "100Qa PP", cf = Vector3.new(-2566.296630, 5517.973632, -548.070129) },
+        { name = "10Qi PP", cf = Vector3.new(-2599.369628, 5517.512695, -450.949340) },
+        { name = "1Sx PP", cf = Vector3.new(-2597.354248, 5553.583496, -554.219116) },
+        { name = "250Sx PP", cf = Vector3.new(-2631.376464, 5570.654296, -422.435546) },
+        { name = "60Sp PP", cf = Vector3.new(-2629.185058, 5550.433105, -503.273529) },
+        { name = "150Oc PP", cf = Vector3.new(-2741.880615, 5630.555664, -548.221313) },
+    },
+    MS = { { name = "Move Speed", cf = Vector3.new(-445.867614, 266.226623, 1451.655151) } },
+    JF = { { name = "Jump Power", cf = Vector3.new(-460.069091, 261.610717, 1483.988891) } }
+}
+
+local SAFE_SPOT = Vector3.new(491.37, 249.19, 705.80)
+
+-- Utility Functions
+local function parseNumber(str)
+    if not str then return nil end
+    str = tostring(str):gsub("<[^>]->", ""):gsub(",", ""):gsub("%s", "")
+    local num, suf = str:match("^([%d%.]+[eE]?[%+%-]?%d*)(%a*)$")
+    num = tonumber(num)
+    if not num then return nil end
+    
+    suf = suf:upper()
+    if SUFFIXES[suf] then
+        num = num * SUFFIXES[suf]
+    end
+    return num
+end
+
+local function formatNumber(n)
+    if not n or n == 0 then return "0" end
+    for _, unit in ipairs(ORDER) do
+        if math.abs(n) >= unit[1] then
+            return string.format("%.3g%s", n / unit[1], unit[2])
+        end
+    end
+    return tostring(math.floor(n + 0.5))
+end
+
+local function formatTime(minutes)
+    if not minutes or minutes <= 0 then return "--" end
+    if minutes < 1 then return "< 1m" end
+    if minutes < 60 then return string.format("%.0fm", minutes) end
+    local hrs = math.floor(minutes / 60)
+    local mins = math.floor(minutes % 60)
+    return string.format("%dh %dm", hrs, mins)
+end
+
+local function getInterface()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    return sg and sg:FindFirstChild("ProgressTrack_Frame"), sg and sg:FindFirstChild("MenuFrame") and sg.MenuFrame:FindFirstChild("InfoFrame")
+end
+
+local function readStat(key)
+    local track, info = getInterface()
+    for _, st in ipairs(STATS) do
+        if st.key == key then
+            local t = track and track:FindFirstChild(st.track)
+            local lbl = t and t:FindFirstChild("PercentLabel")
+            if lbl then
+                local v = parseNumber(lbl.Text:match(":%s*([^/]+)/"))
+                if v then return v end
+            end
+            local m = info and info:FindFirstChild(st.infoKey)
+            if m then return parseNumber(m.Text:match(":%s*(.+)$")) end
+        end
+    end
+end
+
+local function readMult(key)
+    local _, info = getInterface()
+    local m = info and info:FindFirstChild(key .. "MultiplierTxt")
+    return m and m.Text or "x1"
+end
+
+local function teleportSmoothly(pos, inCombat)
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return end
+    
+    local target = Vector3.new(pos.X, pos.Y + 3, pos.Z)
+    local distance = (target - hrp.Position).Magnitude
+    if distance < 5 then return end
+    
+    task.spawn(function()
+        local speed = inCombat and 15 or 10
+        local step = math.clamp(distance / 20, speed, 50)
+        local delay = math.clamp(distance / 1000, 0.02, 0.06)
+        local steps = math.max(1, math.floor(distance / step))
+        
+        for i = 1, steps do
+            if not hrp or not hrp.Parent or hum.Health <= 0 then break end
+            local current = hrp.Position
+            local dir = (target - current).Unit
+            local nextPos = current + dir * step
+            if (target - nextPos).Magnitude < step then nextPos = target end
+            
+            hrp.CFrame = CFrame.new(nextPos.X, nextPos.Y, nextPos.Z)
+            hrp.Velocity = Vector3.zero
+            task.wait(delay)
+        end
+        
+        if hrp and hrp.Parent then
+            hrp.CFrame = CFrame.new(target.X, target.Y, target.Z)
+            hrp.Velocity = Vector3.zero
+        end
+    end)
+end
+
+local function getSpotNames(stat)
+    local names = {}
+    for _, sp in ipairs(SPOTS[stat]) do table.insert(names, sp.name) end
+    return names
+end
+
+-- State & Config
+local state = { 
+    smartFarm = false, antiAfk = false, mainTrain = "BT", spotIndex = 1, 
+    freezePos = nil, autoKill = false, useSafeSpot = true,
+    killKeybind = 0x4C, holdingKey = false, goalTarget = 1000000
+}
+
+local startStats = {}
+local startTime = os.clock()
+for _, st in ipairs(STATS) do
+    startStats[st.key] = readStat(st.key) or 0
+end
+
+local function updateRates()
+    local now = os.clock()
+    local timeElapsed = now - startTime
+    if timeElapsed < 1 then return end
+
+    for _, st in ipairs(STATS) do
+        local v = readStat(st.key)
+        if v then
+            local diff = v - startStats[st.key]
+            if diff > 0 then
+                local perSec = diff / timeElapsed
+                st.rateMin = perSec * 60
+                st.rateHr = perSec * 3600
+            end
+        end
+    end
+end
+
+local function saveConfig()
+    local data = {
+        smartFarm = state.smartFarm, antiAfk = state.antiAfk,
+        mainTrain = state.mainTrain, spotIndex = state.spotIndex, 
+        killKeybind = state.killKeybind, useSafeSpot = state.useSafeSpot, goalTarget = state.goalTarget
+    }
+    pcall(function() writefile(CONFIG_FILE, HttpService:JSONEncode(data)) end)
+end
+
+local function loadConfig()
+    if not isfile(CONFIG_FILE) then return end
+    local ok, raw = pcall(readfile, CONFIG_FILE)
+    if not ok or not raw then return end
+    local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not ok2 or type(data) ~= "table" then return end
+    
+    for k, v in pairs(data) do
+        if state[k] ~= nil then state[k] = v end
+    end
+end
+loadConfig()
+
+-- UI Generation
+local statCards = {}
+for _, st in ipairs(STATS) do
+    statCards[st.key] = ui.Home:AddLabel({ Title = st.name, Description = "Loading...", Icon = "info" })
+end
+
+local farmTab = ui:AddTab({ Title = "Farm", Icon = "bolt" })
+local farmIsland = farmTab:AddIsland({ Title = "Farming Options" })
+farmIsland:AddToggle({
+    Title = "Enable Farming", Description = "Stays on the selected spot.",
+    Default = state.smartFarm,
+    Callback = function(on) state.smartFarm = on; saveConfig() end
+})
+farmIsland:AddToggle({
+    Title = "Anti AFK", Description = "Prevents idle kick.",
+    Default = state.antiAfk,
+    Callback = function(on) state.antiAfk = on; saveConfig() end
+})
+
+local configIsland = farmTab:AddIsland({ Title = "Configuration" })
+local spotDropdown 
+configIsland:AddDropdown({
+    Title = "Stat to Train",
+    Options = { "Body Toughness", "Fist Strength", "Psychic Power", "Movement Speed", "Jump Power" },
+    Default = (state.mainTrain == "BT" and "Body Toughness") or (state.mainTrain == "FS" and "Fist Strength") or (state.mainTrain == "PP" and "Psychic Power") or (state.mainTrain == "MS" and "Movement Speed") or "Jump Power",
+    Callback = function(v)
+        if v == "Body Toughness" then state.mainTrain = "BT"
+        elseif v == "Fist Strength" then state.mainTrain = "FS"
+        elseif v == "Psychic Power" then state.mainTrain = "PP"
+        elseif v == "Movement Speed" then state.mainTrain = "MS"
+        elseif v == "Jump Power" then state.mainTrain = "JF" end
+        state.spotIndex = 1
+        if spotDropdown then
+            spotDropdown:SetOptions(getSpotNames(state.mainTrain))
+            spotDropdown:SetValue(getSpotNames(state.mainTrain)[1])
+        end
+        saveConfig()
+    end
+})
+
+spotDropdown = configIsland:AddDropdown({
+    Title = "Starting Spot",
+    Options = getSpotNames(state.mainTrain),
+    Default = getSpotNames(state.mainTrain)[state.spotIndex] or getSpotNames(state.mainTrain)[1],
+    Callback = function(v)
+        for i, sp in ipairs(SPOTS[state.mainTrain]) do
+            if sp.name == v then state.spotIndex = i break end
+        end
+        saveConfig()
+        if state.smartFarm then teleportSmoothly(SPOTS[state.mainTrain][state.spotIndex].cf, false) end
+    end
+})
+
+-- NPC Tab
+local npcTab = ui:AddTab({ Title = "NPCs", Icon = "sword" })
+local autoKillIsland = npcTab:AddIsland({ Title = "Auto Kill" })
+local killToggle = autoKillIsland:AddToggle({
+    Title = "Enable Auto Kill", Description = "Targets selected NPC.",
+    Default = false,
+    Callback = function(on) state.autoKill = on end
+})
+autoKillIsland:AddDropdown({
+    Title = "Target NPC", Options = { "Bully" },
+    Default = "Bully",
+    Callback = function(v) end
+})
+autoKillIsland:AddToggle({
+    Title = "Return to Safe Spot", Description = "Goes to spawn when done.",
+    Default = state.useSafeSpot,
+    Callback = function(on) state.useSafeSpot = on; saveConfig() end
+})
+autoKillIsland:AddKeybind({
+    Title = "Toggle Key",
+    Default = state.killKeybind,
+    Callback = function(vk) state.killKeybind = vk; saveConfig() end
+})
+
+-- Calculator Tab
+local calcTab = ui:AddTab({ Title = "Calculator", Icon = "target" })
+calcTab:AddTextbox({
+    Title = "Goal Target", Default = tostring(state.goalTarget), Placeholder = "e.g. 50m, 100b, 1t",
+    Callback = function(v)
+        local num = parseNumber(v)
+        if num and num > 0 then state.goalTarget = num; saveConfig() end
+    end
+})
+local goalLabels = {}
+for _, st in ipairs(STATS) do
+    goalLabels[st.key] = calcTab:AddLabel({ Title = st.name, Description = "Waiting for data..." })
+end
+
+-- Teleport Tab
+local tpTab = ui:AddTab({ Title = "Teleport", Icon = "arrow" })
+for _, g in ipairs({ {"Body Toughness", "BT"}, {"Fist Strength", "FS"}, {"Psychic Power", "PP"}, {"Movement Speed", "MS"}, {"Jump Force", "JF"} }) do
+    tpTab:AddDivider(g[1])
+    for _, sp in ipairs(SPOTS[g[2]]) do
+        tpTab:AddButton({ Title = sp.name, ButtonText = "Go", Callback = function() teleportSmoothly(sp.cf, false) end })
+    end
+end
+
+-- Settings Tab
+local settingsTab = ui:AddTab({ Title = "Settings", Icon = "gear" })
+local fpsLabel = settingsTab:AddLabel({ Title = "FPS", Description = "60", Icon = "info" })
+local pingLabel = settingsTab:AddLabel({ Title = "Ping", Description = "0 ms", Icon = "info" })
+local globalStatusLabel = settingsTab:AddLabel({ Title = "Status", Description = "Idle", Icon = "power" })
+local freezeIsland = settingsTab:AddIsland({ Title = "Freeze" })
+freezeIsland:AddButton({
+    Title = "Lock Current Position", ButtonText = "Lock",
+    Callback = function()
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then state.freezePos = hrp.CFrame end
+    end
+})
+freezeIsland:AddButton({
+    Title = "Unlock Position", ButtonText = "Unlock", Risk = true,
+    Callback = function() state.freezePos = nil end
+})
+
+-- Main Loops
+task.spawn(function()
+    while ui.Alive do
+        if iskeypressed(state.killKeybind) then
+            if not state.holdingKey then
+                state.holdingKey = true
+                state.autoKill = not state.autoKill
+                killToggle:Set(state.autoKill)
+                ui:Notify({ Title = "NPCs", Content = state.autoKill and "Kill ON" or "Kill OFF", Type = state.autoKill and "success" or "warning" })
+            end
+        else
+            state.holdingKey = false
+        end
+        task.wait(0.1)
+    end
+end)
+
+RunService.Heartbeat:Connect(function()
+    if state.freezePos then
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            if (hrp.Position - state.freezePos.Position).Magnitude > 5 then 
+                teleportSmoothly(state.freezePos.Position, false)
+            else
+                hrp.CFrame = state.freezePos
+                hrp.Velocity = Vector3.zero
+            end
+        end
+    end
+end)
+
+task.spawn(function()
+    while ui.Alive do
+        if not state.freezePos and state.smartFarm then
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            
+            if hrp and hum and hum.Health > 0 then
+                local sp = SPOTS[state.mainTrain][state.spotIndex]
+                if sp and (hrp.Position - sp.cf).Magnitude > 5 then 
+                    teleportSmoothly(sp.cf, false)
+                end
+            end
+        end
+        task.wait(1) 
+    end
+end)
+
+local currentTarget = nil
+
+local function equipFist(char)
+    if char:FindFirstChild("Fist Training") then return true end
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then
+        local fist = bp:FindFirstChild("Fist Training")
+        if fist then 
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then 
+                pcall(function() hum:EquipTool(fist) end)
+                return true 
+            end
+        end
+    end
+    return false
+end
+
+local function spamAttack()
+    keypress(0x46) keyrelease(0x46)
+    keypress(0x52) keyrelease(0x52)
+end
+
+task.spawn(function()
+    while ui.Alive do
+        if state.autoKill then
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+            if hrp and hum and hum.Health > 0 then
+                local enemies = {}
+                local monstersFolder = workspace:FindFirstChild("Monsters")
+                if monstersFolder then
+                    for _, obj in ipairs(monstersFolder:GetChildren()) do
+                        if obj:FindFirstChild("PrisonerBeard") then
+                            local npcHum = obj:FindFirstChildOfClass("Humanoid")
+                            local npcHrp = obj:FindFirstChild("HumanoidRootPart")
+                            if npcHum and npcHrp and npcHum.Health > 0 then table.insert(enemies, obj) end
+                        end
+                    end
+                end
+
+                if #enemies > 0 then
+                    local bestDist = math.huge
+                    for _, enemy in ipairs(enemies) do
+                        local npcHrp = enemy:FindFirstChild("HumanoidRootPart")
+                        if npcHrp then
+                            local dist = (hrp.Position - npcHrp.Position).Magnitude
+                            if dist < bestDist then bestDist = dist currentTarget = enemy end
+                        end
+                    end
+
+                    if currentTarget then
+                        local targetHrp = currentTarget:FindFirstChild("HumanoidRootPart")
+                        if targetHrp then
+                            teleportSmoothly(targetHrp.Position + (targetHrp.CFrame.LookVector * 3), true)
+                            equipFist(char)
+                            spamAttack()
+                        end
+                    end
+                    task.wait(0.05)
+                else
+                    currentTarget = nil
+                    if state.useSafeSpot then
+                        local dist = (hrp.Position - SAFE_SPOT).Magnitude
+                        if dist > 10 then teleportSmoothly(SAFE_SPOT, false) end
+                    end
+                    task.wait(2)
+                end
+            end
+        else
+            currentTarget = nil
+            task.wait(1)
+        end
+    end
+end)
+
+task.spawn(function()
+    while ui.Alive do
+        if state.antiAfk then
+            pcall(function() keypress(0x20); task.wait(0.1); keyrelease(0x20) end)
+        end
+        task.wait(60)
+    end
+end)
+
+local frames, lastFpsUpdate = 0, os.clock()
+RunService.RenderStepped:Connect(function()
+    frames = frames + 1
+    local now = os.clock()
+    
+    if now - lastFpsUpdate >= 1 then
+        fpsLabel:SetDescription(tostring(math.floor(frames / (now - lastFpsUpdate))))
+        local okPing, ping = pcall(function() return GetPingValue() end)
+        if okPing and ping then pingLabel:SetDescription(string.format("%.0f ms", ping)) end
+        frames = 0
+        lastFpsUpdate = now
+
+        updateRates()
+
+        for _, st in ipairs(STATS) do
+            local v = readStat(st.key)
+            local m = readMult(st.key)
+            
+            if statCards[st.key] then
+                local rateStr = st.rateMin and st.rateMin > 0 and string.format("+%s/m | +%s/hr", formatNumber(st.rateMin), formatNumber(st.rateHr)) or "Loading..."
+                statCards[st.key]:SetDescription(string.format("%s (%s) | %s", formatNumber(v), m, rateStr))
+            end
+            
+            if goalLabels[st.key] then
+                if v and state.goalTarget > v and st.rateMin and st.rateMin > 0 then
+                    local minsLeft = (state.goalTarget - v) / st.rateMin
+                    goalLabels[st.key]:SetDescription(string.format("%s to %s (%s)", formatNumber(v), formatNumber(state.goalTarget), formatTime(minsLeft)))
+                elseif v and v >= state.goalTarget then
+                    goalLabels[st.key]:SetDescription(string.format("%s (Goal Reached)", formatNumber(v)))
+                else
+                    goalLabels[st.key]:SetDescription(string.format("%s (Waiting...)", formatNumber(v)))
+                end
+            end
+        end
+
+        if state.freezePos then globalStatusLabel:SetDescription("Frozen")
+        elseif state.smartFarm then globalStatusLabel:SetDescription("Farming")
+        elseif state.autoKill then globalStatusLabel:SetDescription("Killing")
+        else globalStatusLabel:SetDescription("Idle") end
+    end
+end)
+
+ui.Home:Select()
