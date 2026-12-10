@@ -1,9 +1,3 @@
---[[
-    SPTS Hub
-    - Fixed Auto-Equip fists
-    - Renamed Goals to Calculator
-    - Clean layout and logic
-]]
 
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
