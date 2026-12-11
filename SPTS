@@ -1,7 +1,3 @@
---[[
-    SPTS Hub
-    - stats readout, farming, auto-equip (slot 1 = Fist, slot 3 = Meditate)
-]]
 
 local Players       = game:GetService("Players")
 local RunService    = game:GetService("RunService")
