@@ -5,8 +5,8 @@ local HttpService   = game:GetService("HttpService")
 local LocalPlayer   = Players.LocalPlayer
 
 local CONFIG_FILE = "SPTS_Settings.json"
+local ZERO_V3 = Vector3.new(0, 0, 0)
 
--- UI ---------------------------------------------------------------
 local ok, ui = pcall(function()
     return loadstring(game:HttpGet("https://raw.githubusercontent.com/jdev-studio/jdui/refs/heads/main/JDUI"))() or _G.JDUI
 end)
@@ -17,7 +17,6 @@ ui.Home.Icon  = "chart"
 ui.Tabs = { ui.Home }
 ui:Notify({ Title = "SPTS Hub", Content = "Loaded.", Type = "success" })
 
--- Numbers ----------------------------------------------------------
 local SUFFIXES = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, Qa = 1e15, Qi = 1e18, Sx = 1e21 }
 local ORDER = {
     {1e21, "Sx"}, {1e18, "Qi"}, {1e15, "Qa"}, {1e12, "T"},
@@ -94,7 +93,6 @@ local function formatTime(mins)
     return string.format("%dh %dm", math.floor(mins / 60), math.floor(mins % 60))
 end
 
--- UI handles -------------------------------------------------------
 local function getInterface()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
@@ -125,16 +123,19 @@ local function readMult(key)
     return m and m.Text or "x1"
 end
 
--- Teleport ---------------------------------------------------------
--- Matcha's CFrame.new only accepts 0/3/6/12 numbers, so unpack components.
+local function makeCFrame(x, y, z)
+    return CFrame.new(x, y, z)
+end
+
 local function teleportSmoothly(pos, inCombat)
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return end
 
-    local target = pos + Vector3.new(0, 3, 0)
-    local dist = (target - hrp.Position).Magnitude
+    local tx, ty, tz = pos.X, pos.Y + 3, pos.Z
+    local dx, dy, dz = tx - hrp.Position.X, ty - hrp.Position.Y, tz - hrp.Position.Z
+    local dist = math.sqrt(dx*dx + dy*dy + dz*dz)
     if dist < 5 then return end
 
     task.spawn(function()
@@ -144,17 +145,24 @@ local function teleportSmoothly(pos, inCombat)
 
         for _ = 1, steps do
             if not hrp.Parent or hum.Health <= 0 then return end
-            local cur = hrp.Position
-            local nextPos = cur + (target - cur).Unit * step
-            if (target - nextPos).Magnitude < step then nextPos = target end
-            hrp.CFrame = CFrame.new(nextPos.X, nextPos.Y, nextPos.Z)
-            hrp.Velocity = Vector3.zero
+            local cx, cy, cz = hrp.Position.X, hrp.Position.Y, hrp.Position.Z
+            local ux, uy, uz = tx - cx, ty - cy, tz - cz
+            local mag = math.sqrt(ux*ux + uy*uy + uz*uz)
+            if mag < 1e-4 then break end
+            local nx = cx + (ux / mag) * step
+            local ny = cy + (uy / mag) * step
+            local nz = cz + (uz / mag) * step
+            if (tx - nx)^2 + (ty - ny)^2 + (tz - nz)^2 < step * step then
+                nx, ny, nz = tx, ty, tz
+            end
+            hrp.CFrame = makeCFrame(nx, ny, nz)
+            hrp.Velocity = ZERO_V3
             task.wait(delay)
         end
 
         if hrp.Parent then
-            hrp.CFrame = CFrame.new(target.X, target.Y, target.Z)
-            hrp.Velocity = Vector3.zero
+            hrp.CFrame = makeCFrame(tx, ty, tz)
+            hrp.Velocity = ZERO_V3
         end
     end)
 end
@@ -165,7 +173,6 @@ local function spotNames(stat)
     return out
 end
 
--- State ------------------------------------------------------------
 local state = {
     smartFarm = false, antiAfk = false,
     mainTrain = "BT", spotIndex = 1,
@@ -192,7 +199,6 @@ local function updateRates()
     end
 end
 
--- Config -----------------------------------------------------------
 local function saveConfig()
     local data = {
         smartFarm = state.smartFarm, antiAfk = state.antiAfk,
@@ -217,7 +223,6 @@ local function loadConfig()
 end
 loadConfig()
 
--- UI building ------------------------------------------------------
 local statCards = {}
 for _, st in ipairs(STATS) do
     statCards[st.key] = ui.Home:AddLabel({ Title = st.name, Description = "Loading...", Icon = "info" })
@@ -341,10 +346,9 @@ local fpsLabel  = settingsTab:AddLabel({ Title = "FPS",  Description = "60",   I
 local pingLabel = settingsTab:AddLabel({ Title = "Ping", Description = "0 ms", Icon = "info" })
 local statusLabel = settingsTab:AddLabel({ Title = "Status", Description = "Idle", Icon = "info" })
 
--- Auto-equip -------------------------------------------------------
 local EQUIP = {
-    fist     = { name = "Fist Training", vk = 0x31 },  -- slot 1
-    meditate = { name = "Meditate",      vk = 0x33 },  -- slot 3
+    fist     = { name = "Fist Training", vk = 0x31 },
+    meditate = { name = "Meditate",      vk = 0x33 },
 }
 
 local function equippedName()
@@ -405,7 +409,6 @@ task.spawn(function()
     end
 end)
 
--- Background jobs --------------------------------------------------
 task.spawn(function()
     local lastRate, lastFps, frames, fpsClock = 0, 0, 0, os.clock()
 
@@ -421,7 +424,10 @@ task.spawn(function()
         for _, st in ipairs(STATS) do
             local v = readStat(st.key)
             if v then
-                local rateTxt = st.rateHr and (" (" .. formatNumber(st.rateHr) .. "/hr)") or ""
+                local rateTxt = ""
+                if st.rateMin and st.rateMin > 0 then
+                    rateTxt = " (" .. formatNumber(st.rateMin) .. "/min · " .. formatNumber(st.rateHr) .. "/hr)"
+                end
                 statCards[st.key]:SetDescription(formatNumber(v) .. " " .. readMult(st.key) .. rateTxt)
 
                 local remaining = math.max(0, state.goalTarget - v)
@@ -462,7 +468,8 @@ task.spawn(function()
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if spot and hrp and os.clock() - lastMove > 2 then
-                if (hrp.Position - spot[2]).Magnitude > 30 then
+                local d = hrp.Position - spot[2]
+                if math.sqrt(d.X*d.X + d.Y*d.Y + d.Z*d.Z) > 30 then
                     teleportSmoothly(spot[2], false)
                 end
                 lastMove = os.clock()
@@ -478,10 +485,10 @@ task.spawn(function()
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
-                local old = hrp.CFrame
-                hrp.CFrame = old * CFrame.new(0, 0.05, 0)
+                local p = hrp.Position
+                hrp.CFrame = makeCFrame(p.X, p.Y + 0.05, p.Z)
                 task.wait(0.1)
-                hrp.CFrame = old
+                hrp.CFrame = makeCFrame(p.X, p.Y, p.Z)
             end
         end
     end
