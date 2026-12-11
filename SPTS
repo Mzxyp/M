@@ -126,6 +126,7 @@ local function readMult(key)
 end
 
 -- Teleport ---------------------------------------------------------
+-- Matcha's CFrame.new only accepts 0/3/6/12 numbers, so unpack components.
 local function teleportSmoothly(pos, inCombat)
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -146,13 +147,13 @@ local function teleportSmoothly(pos, inCombat)
             local cur = hrp.Position
             local nextPos = cur + (target - cur).Unit * step
             if (target - nextPos).Magnitude < step then nextPos = target end
-            hrp.CFrame = CFrame.new(nextPos)
+            hrp.CFrame = CFrame.new(nextPos.X, nextPos.Y, nextPos.Z)
             hrp.Velocity = Vector3.zero
             task.wait(delay)
         end
 
         if hrp.Parent then
-            hrp.CFrame = CFrame.new(target)
+            hrp.CFrame = CFrame.new(target.X, target.Y, target.Z)
             hrp.Velocity = Vector3.zero
         end
     end)
@@ -173,7 +174,6 @@ local state = {
     autoEquipFist = false, autoEquipMeditate = false,
 }
 
--- Seed stats after UI exists
 local startStats, startTime = {}, os.clock()
 for _, st in ipairs(STATS) do startStats[st.key] = readStat(st.key) or 0 end
 
@@ -342,11 +342,9 @@ local pingLabel = settingsTab:AddLabel({ Title = "Ping", Description = "0 ms", I
 local statusLabel = settingsTab:AddLabel({ Title = "Status", Description = "Idle", Icon = "info" })
 
 -- Auto-equip -------------------------------------------------------
--- Fist Training: hotbar slot 1 (VK 0x31)
--- Meditate:      hotbar slot 3 (VK 0x33)
 local EQUIP = {
-    fist     = { name = "Fist Training", vk = 0x31 },
-    meditate = { name = "Meditate",      vk = 0x33 },
+    fist     = { name = "Fist Training", vk = 0x31 },  -- slot 1
+    meditate = { name = "Meditate",      vk = 0x33 },  -- slot 3
 }
 
 local function equippedName()
@@ -382,7 +380,6 @@ local function equipTool(entry)
     if not inBackpack(entry.name) then return end
     if equippedName() == entry.name then return end
 
-    -- Prefer hotbar press. Fall back to EquipTool so the slot populates.
     pressKey(entry.vk)
 
     if equippedName() ~= entry.name then
@@ -395,7 +392,6 @@ local function equipTool(entry)
     end
 end
 
--- Equip tick: 5 Hz is plenty and cheaper than every frame
 task.spawn(function()
     while true do
         task.wait(0.2)
@@ -410,7 +406,6 @@ task.spawn(function()
 end)
 
 -- Background jobs --------------------------------------------------
--- Stats / calculator / fps / ping refresher
 task.spawn(function()
     local lastRate, lastFps, frames, fpsClock = 0, 0, 0, os.clock()
 
@@ -458,7 +453,6 @@ task.spawn(function()
     end
 end)
 
--- Farming reposition
 task.spawn(function()
     local lastMove = 0
     while true do
@@ -477,7 +471,6 @@ task.spawn(function()
     end
 end)
 
--- Anti-AFK nudge
 task.spawn(function()
     while true do
         task.wait(30)
